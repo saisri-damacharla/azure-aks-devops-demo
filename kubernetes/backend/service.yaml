@@ -1,0 +1,18 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-service
+  namespace: $(NAMESPACE)
+  labels:
+    app: backend
+    project: azure-aks-devops-demo
+spec:
+  type: ClusterIP          # Internal only; fronted by frontend nginx proxy
+  selector:
+    app: backend
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+    protocol: TCP

@@ -1,0 +1,67 @@
+---
+# Namespace: dev
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-dev
+  labels:
+    environment: dev
+    managed-by: azure-devops
+    project: azure-aks-devops-demo
+  annotations:
+    # Resource quota prevents runaway usage in dev
+    kubectl.kubernetes.io/last-applied-configuration: ""
+---
+# Namespace: prod
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-prod
+  labels:
+    environment: prod
+    managed-by: azure-devops
+    project: azure-aks-devops-demo
+---
+# Resource quota for dev namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: dev-quota
+  namespace: demo-dev
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.cpu: "8"
+    limits.memory: 16Gi
+    pods: "20"
+---
+# Resource quota for prod namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: prod-quota
+  namespace: demo-prod
+spec:
+  hard:
+    requests.cpu: "16"
+    requests.memory: 32Gi
+    limits.cpu: "32"
+    limits.memory: 64Gi
+    pods: "100"
+---
+# LimitRange: ensures every pod has sane defaults if not specified
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: demo-prod
+spec:
+  limits:
+  - type: Container
+    default:
+      cpu: 500m
+      memory: 256Mi
+    defaultRequest:
+      cpu: 100m
+      memory: 128Mi

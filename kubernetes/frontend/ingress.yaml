@@ -1,0 +1,40 @@
+###############################################################################
+# Ingress – requires nginx ingress controller installed on AKS
+# Install: helm install ingress-nginx ingress-nginx/ingress-nginx \
+#            --namespace ingress-nginx --create-namespace \
+#            --set controller.service.annotations."service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path"=/healthz
+###############################################################################
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: demo-ingress
+  namespace: $(NAMESPACE)
+  labels:
+    app: frontend
+    project: azure-aks-devops-demo
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "10"
+    nginx.ingress.kubernetes.io/proxy-body-size: "8m"
+    # SSL termination via cert-manager (comment out if not installed)
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  tls:
+  - hosts:
+    - $(INGRESS_HOST)             # e.g. demo-dev.yourdomain.com
+    secretName: demo-tls-secret
+  rules:
+  - host: $(INGRESS_HOST)
+    http:
+      paths:
+      # All traffic → frontend (which proxies /api/* to backend internally)
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend-service
+            port:
+              number: 80

@@ -1,0 +1,225 @@
+###############################################################################
+# CD Pipeline – Multi-stage Deployment to AKS
+#
+# Stages: Deploy Dev → Integration Test → Approve → Deploy Prod
+#
+# Prerequisites:
+#   • Azure DevOps Environments: 'aks-demo-dev' and 'aks-demo-prod'
+#   • 'aks-demo-prod' has a required approval check configured
+#   • Variable groups: 'aks-demo-dev-vars', 'aks-demo-prod-vars'
+#   • Service connections: 'sc-aks-dev', 'sc-aks-prod'
+###############################################################################
+
+trigger: none   # CD is triggered by the CI pipeline (or manually)
+
+resources:
+  pipelines:
+  - pipeline: ci
+    source: "azure-aks-devops-demo-CI"   # Name of your CI pipeline
+    trigger:
+      branches:
+        include:
+          - main
+
+variables:
+  IMAGE_TAG: $(resources.pipeline.ci.runName)
+
+stages:
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 1 – Deploy to Dev
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: DeployDev
+  displayName: "Deploy → Dev"
+  variables:
+  - group: aks-demo-dev-vars
+  jobs:
+
+  - deployment: DeployToDev
+    displayName: "Apply manifests to demo-dev namespace"
+    environment: aks-demo-dev            # Links to Azure DevOps Environment
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - download: ci
+            artifact: image-tag
+
+          - script: |
+              source $(Pipeline.Workspace)/ci/image-tag/image-tag.env
+              echo "##vso[task.setvariable variable=IMAGE_TAG]$IMAGE_TAG"
+              echo "##vso[task.setvariable variable=ACR_LOGIN_SERVER]$ACR_LOGIN_SERVER"
+            displayName: "Read image tag from CI artifact"
+
+          - task: KubernetesManifest@1
+            displayName: "Apply namespaces"
+            inputs:
+              action: deploy
+              connectionType: azureResourceManager
+              azureSubscriptionConnection: $(AKS_SERVICE_CONNECTION)
+              azureResourceGroup: $(AKS_RESOURCE_GROUP)
+              kubernetesCluster: $(AKS_CLUSTER_NAME)
+              manifests: kubernetes/namespaces/namespaces.yaml
+
+          - task: KubernetesManifest@1
+            displayName: "Deploy backend ConfigMap"
+            inputs:
+              action: deploy
+              connectionType: azureResourceManager
+              azureSubscriptionConnection: $(AKS_SERVICE_CONNECTION)
+              azureResourceGroup: $(AKS_RESOURCE_GROUP)
+              kubernetesCluster: $(AKS_CLUSTER_NAME)
+              namespace: demo-dev
+              manifests: kubernetes/backend/configmap.yaml
+
+          - task: KubernetesManifest@1
+            displayName: "Deploy backend to dev"
+            inputs:
+              action: deploy
+              connectionType: azureResourceManager
+              azureSubscriptionConnection: $(AKS_SERVICE_CONNECTION)
+              azureResourceGroup: $(AKS_RESOURCE_GROUP)
+              kubernetesCluster: $(AKS_CLUSTER_NAME)
+              namespace: demo-dev
+              manifests: |
+                kubernetes/backend/deployment.yaml
+                kubernetes/backend/service.yaml
+                kubernetes/backend/hpa.yaml
+              containers: |
+                $(ACR_LOGIN_SERVER)/backend:$(IMAGE_TAG)
+              arguments: --timeout=5m
+
+          - task: KubernetesManifest@1
+            displayName: "Deploy frontend to dev"
+            inputs:
+              action: deploy
+              connectionType: azureResourceManager
+              azureSubscriptionConnection: $(AKS_SERVICE_CONNECTION)
+              azureResourceGroup: $(AKS_RESOURCE_GROUP)
+              kubernetesCluster: $(AKS_CLUSTER_NAME)
+              namespace: demo-dev
+              manifests: |
+                kubernetes/frontend/deployment.yaml
+                kubernetes/frontend/service.yaml
+                kubernetes/frontend/ingress.yaml
+              containers: |
+                $(ACR_LOGIN_SERVER)/frontend:$(IMAGE_TAG)
+              arguments: --timeout=5m
+
+          - script: |
+              echo "Waiting for backend rollout..."
+              kubectl rollout status deployment/backend -n demo-dev --timeout=3m
+              echo "Waiting for frontend rollout..."
+              kubectl rollout status deployment/frontend -n demo-dev --timeout=3m
+            displayName: "Verify rollout health"
+            env:
+              KUBECONFIG: $(KUBECONFIG)
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 2 – Integration Smoke Tests (against dev)
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: IntegrationTest
+  displayName: "Integration smoke tests"
+  dependsOn: DeployDev
+  condition: succeeded()
+  variables:
+  - group: aks-demo-dev-vars
+  jobs:
+
+  - job: SmokeTest
+    displayName: "API smoke test"
+    steps:
+
+    - script: |
+        BASE_URL="https://$(DEV_INGRESS_HOST)"
+        echo "Testing $BASE_URL"
+
+        # Health check
+        STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL/health" || echo "000")
+        [ "$STATUS" = "200" ] && echo "✅ Health OK" || (echo "❌ Health FAILED ($STATUS)"; exit 1)
+
+        # API list items
+        STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL/api/items")
+        [ "$STATUS" = "200" ] && echo "✅ GET /api/items OK" || (echo "❌ GET /api/items FAILED ($STATUS)"; exit 1)
+
+        # API create item
+        STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE_URL/api/items" \
+          -H "Content-Type: application/json" \
+          -d '{"name":"Smoke Test Item","status":"active"}')
+        [ "$STATUS" = "201" ] && echo "✅ POST /api/items OK" || (echo "❌ POST /api/items FAILED ($STATUS)"; exit 1)
+
+        echo "All smoke tests passed"
+      displayName: "Run API smoke tests"
+      continueOnError: false
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 3 – Deploy to Prod (gated by environment approval)
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: DeployProd
+  displayName: "Deploy → Prod  [GATED]"
+  dependsOn: IntegrationTest
+  condition: succeeded()
+  variables:
+  - group: aks-demo-prod-vars
+  jobs:
+
+  - deployment: DeployToProd
+    displayName: "Apply manifests to demo-prod namespace"
+    environment: aks-demo-prod           # Approval gate configured here in Azure DevOps
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - download: ci
+            artifact: image-tag
+
+          - script: |
+              source $(Pipeline.Workspace)/ci/image-tag/image-tag.env
+              echo "##vso[task.setvariable variable=IMAGE_TAG]$IMAGE_TAG"
+              echo "##vso[task.setvariable variable=ACR_LOGIN_SERVER]$ACR_LOGIN_SERVER"
+            displayName: "Read image tag from CI artifact"
+
+          - task: KubernetesManifest@1
+            displayName: "Deploy backend to prod"
+            inputs:
+              action: deploy
+              connectionType: azureResourceManager
+              azureSubscriptionConnection: $(AKS_SERVICE_CONNECTION)
+              azureResourceGroup: $(AKS_RESOURCE_GROUP)
+              kubernetesCluster: $(AKS_CLUSTER_NAME)
+              namespace: demo-prod
+              manifests: |
+                kubernetes/backend/deployment.yaml
+                kubernetes/backend/service.yaml
+                kubernetes/backend/hpa.yaml
+              containers: |
+                $(ACR_LOGIN_SERVER)/backend:$(IMAGE_TAG)
+              arguments: --timeout=10m
+
+          - task: KubernetesManifest@1
+            displayName: "Deploy frontend to prod"
+            inputs:
+              action: deploy
+              connectionType: azureResourceManager
+              azureSubscriptionConnection: $(AKS_SERVICE_CONNECTION)
+              azureResourceGroup: $(AKS_RESOURCE_GROUP)
+              kubernetesCluster: $(AKS_CLUSTER_NAME)
+              namespace: demo-prod
+              manifests: |
+                kubernetes/frontend/deployment.yaml
+                kubernetes/frontend/service.yaml
+                kubernetes/frontend/ingress.yaml
+              containers: |
+                $(ACR_LOGIN_SERVER)/frontend:$(IMAGE_TAG)
+              arguments: --timeout=10m
+
+          - script: |
+              echo "Verifying prod rollout..."
+              kubectl rollout status deployment/backend  -n demo-prod --timeout=5m
+              kubectl rollout status deployment/frontend -n demo-prod --timeout=5m
+              echo "Prod deployment successful – IMAGE_TAG=$(IMAGE_TAG)"
+            displayName: "Verify prod rollout"
+            env:
+              KUBECONFIG: $(KUBECONFIG)

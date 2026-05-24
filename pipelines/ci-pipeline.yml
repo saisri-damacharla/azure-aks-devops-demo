@@ -1,0 +1,150 @@
+###############################################################################
+# CI Pipeline – Build, Test, and Push Docker Images
+#
+# Triggers on every push to main and feature/* branches.
+# Produces versioned Docker images in ACR tagged with the build number.
+# Publishes the image tag as a pipeline artifact for the CD pipeline.
+###############################################################################
+
+trigger:
+  branches:
+    include:
+      - main
+      - feature/*
+      - hotfix/*
+  paths:
+    exclude:
+      - docs/**
+      - "*.md"
+
+pr:
+  branches:
+    include:
+      - main
+
+variables:
+  # ── Defined in Azure DevOps Library → Variable Group: 'aks-demo-ci' ──────────
+  # ACR_LOGIN_SERVER: acrdemodev001.azurecr.io
+  # ACR_SERVICE_CONNECTION: sc-acr-demo
+
+  IMAGE_TAG: $(Build.BuildNumber)
+  BACKEND_IMAGE:  $(ACR_LOGIN_SERVER)/backend
+  FRONTEND_IMAGE: $(ACR_LOGIN_SERVER)/frontend
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 1 – Test
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: Test
+  displayName: "Run unit & integration tests"
+  jobs:
+
+  - job: BackendTests
+    displayName: "Backend – pytest"
+    steps:
+
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: "3.12"
+        addToPath: true
+
+    - script: |
+        cd apps/backend
+        pip install -r requirements.txt --quiet
+        pytest test_main.py -v --tb=short \
+          --junitxml=$(Build.ArtifactStagingDirectory)/test-results/backend.xml
+      displayName: "Run backend tests"
+
+    - task: PublishTestResults@2
+      condition: always()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: "$(Build.ArtifactStagingDirectory)/test-results/backend.xml"
+        testRunTitle: "Backend unit tests"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 2 – Build & Push
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: Build
+  displayName: "Build & push images to ACR"
+  dependsOn: Test
+  condition: succeeded()
+  jobs:
+
+  - job: BuildBackend
+    displayName: "Build backend image"
+    steps:
+
+    - task: Docker@2
+      displayName: "Build backend Docker image"
+      inputs:
+        command: build
+        repository: $(BACKEND_IMAGE)
+        dockerfile: apps/backend/Dockerfile
+        buildContext: apps/backend
+        tags: |
+          $(IMAGE_TAG)
+          latest
+
+    - task: Docker@2
+      displayName: "Push backend to ACR"
+      inputs:
+        command: push
+        containerRegistry: $(ACR_SERVICE_CONNECTION)
+        repository: backend
+        tags: |
+          $(IMAGE_TAG)
+          latest
+
+  - job: BuildFrontend
+    displayName: "Build frontend image"
+    steps:
+
+    - task: Docker@2
+      displayName: "Build frontend Docker image"
+      inputs:
+        command: build
+        repository: $(FRONTEND_IMAGE)
+        dockerfile: apps/frontend/Dockerfile
+        buildContext: apps/frontend
+        tags: |
+          $(IMAGE_TAG)
+          latest
+
+    - task: Docker@2
+      displayName: "Push frontend to ACR"
+      inputs:
+        command: push
+        containerRegistry: $(ACR_SERVICE_CONNECTION)
+        repository: frontend
+        tags: |
+          $(IMAGE_TAG)
+          latest
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 3 – Publish artifact (image tag) for CD pipeline
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: PublishArtifact
+  displayName: "Publish deployment artifact"
+  dependsOn: Build
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+  jobs:
+
+  - job: PublishTag
+    displayName: "Write image tag to artifact"
+    steps:
+
+    - script: |
+        echo "IMAGE_TAG=$(IMAGE_TAG)" > $(Build.ArtifactStagingDirectory)/image-tag.env
+        echo "ACR_LOGIN_SERVER=$(ACR_LOGIN_SERVER)" >> $(Build.ArtifactStagingDirectory)/image-tag.env
+      displayName: "Write image-tag.env"
+
+    - task: PublishPipelineArtifact@1
+      inputs:
+        targetPath: $(Build.ArtifactStagingDirectory)/image-tag.env
+        artifact: image-tag
+        publishLocation: pipeline

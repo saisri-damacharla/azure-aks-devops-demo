@@ -1,0 +1,126 @@
+###############################################################################
+# Backend Deployment
+# The CD pipeline performs token substitution on IMAGE_TAG and NAMESPACE
+# before applying this manifest.
+###############################################################################
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: $(NAMESPACE)        # Substituted by pipeline: demo-dev | demo-prod
+  labels:
+    app: backend
+    version: $(IMAGE_TAG)
+    project: azure-aks-devops-demo
+  annotations:
+    deployment.kubernetes.io/revision: "1"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0          # Zero-downtime rolling update
+  template:
+    metadata:
+      labels:
+        app: backend
+        version: $(IMAGE_TAG)
+      annotations:
+        # Prometheus scraping – picked up by Container Insights
+        prometheus.io/scrape: "true"
+        prometheus.io/path:   "/metrics"
+        prometheus.io/port:   "8000"
+    spec:
+      # Prefer spreading pods across nodes for HA
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app: backend
+
+      # Only schedule on the user (application) node pool
+      nodeSelector:
+        workload: application
+
+      containers:
+      - name: backend
+        image: $(ACR_LOGIN_SERVER)/backend:$(IMAGE_TAG)
+        imagePullPolicy: Always
+        ports:
+        - name: http
+          containerPort: 8000
+          protocol: TCP
+
+        envFrom:
+        - configMapRef:
+            name: backend-config
+
+        env:
+        - name: APP_VERSION
+          value: "$(IMAGE_TAG)"
+
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+        # Liveness: restart if process hangs
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+
+        # Readiness: only route traffic when app is ready
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+
+        # Startup: give slow containers time to initialise
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 5
+          failureThreshold: 12
+          periodSeconds: 5
+
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+
+      volumes:
+      - name: tmp
+        emptyDir: {}
+
+      securityContext:
+        fsGroup: 1000
+
+      # Graceful termination
+      terminationGracePeriodSeconds: 30

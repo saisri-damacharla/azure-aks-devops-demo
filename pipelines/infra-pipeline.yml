@@ -1,0 +1,177 @@
+###############################################################################
+# Infrastructure Pipeline – Terraform Plan / Apply
+#
+# Run Terraform plan on every PR (comment plan output back to PR).
+# Run Terraform apply only on pushes to main, after manual approval.
+#
+# Variable group 'aks-demo-infra' must contain:
+#   ARM_CLIENT_ID, ARM_CLIENT_SECRET, ARM_SUBSCRIPTION_ID, ARM_TENANT_ID
+#   (or use a Federated Credential / Managed Identity for agent pools)
+###############################################################################
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+
+parameters:
+- name: targetEnvironment
+  displayName: "Target environment"
+  type: string
+  default: dev
+  values:
+    - dev
+    - prod
+
+- name: action
+  displayName: "Terraform action"
+  type: string
+  default: plan
+  values:
+    - plan
+    - apply
+    - destroy
+
+variables:
+- group: aks-demo-infra
+- name: TF_VERSION
+  value: "1.8.0"
+- name: TF_WORKING_DIR
+  value: terraform/environments/${{ parameters.targetEnvironment }}
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 1 – Terraform Validate & Plan
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: TerraformPlan
+  displayName: "Terraform plan (${{ parameters.targetEnvironment }})"
+  jobs:
+
+  - job: Plan
+    displayName: "terraform init + validate + plan"
+    steps:
+
+    - task: TerraformInstaller@1
+      displayName: "Install Terraform $(TF_VERSION)"
+      inputs:
+        terraformVersion: $(TF_VERSION)
+
+    - task: TerraformTaskV4@4
+      displayName: "terraform init"
+      inputs:
+        provider: azurerm
+        command: init
+        workingDirectory: $(TF_WORKING_DIR)
+        backendServiceArm: $(AZURE_SERVICE_CONNECTION)
+        backendAzureRmResourceGroupName:  rg-tfstate
+        backendAzureRmStorageAccountName: satfstate${{ parameters.targetEnvironment }}001
+        backendAzureRmContainerName:      tfstate
+        backendAzureRmKey:                "${{ parameters.targetEnvironment }}/terraform.tfstate"
+      env:
+        ARM_CLIENT_ID:       $(ARM_CLIENT_ID)
+        ARM_CLIENT_SECRET:   $(ARM_CLIENT_SECRET)
+        ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+        ARM_TENANT_ID:       $(ARM_TENANT_ID)
+
+    - task: TerraformTaskV4@4
+      displayName: "terraform validate"
+      inputs:
+        provider: azurerm
+        command: validate
+        workingDirectory: $(TF_WORKING_DIR)
+
+    - task: TerraformTaskV4@4
+      displayName: "terraform plan"
+      inputs:
+        provider: azurerm
+        command: plan
+        workingDirectory: $(TF_WORKING_DIR)
+        commandOptions: "-out=tfplan -var-file=terraform.tfvars -detailed-exitcode"
+        environmentServiceNameAzureRM: $(AZURE_SERVICE_CONNECTION)
+      env:
+        ARM_CLIENT_ID:       $(ARM_CLIENT_ID)
+        ARM_CLIENT_SECRET:   $(ARM_CLIENT_SECRET)
+        ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+        ARM_TENANT_ID:       $(ARM_TENANT_ID)
+
+    - task: PublishPipelineArtifact@1
+      displayName: "Publish Terraform plan"
+      inputs:
+        targetPath: $(TF_WORKING_DIR)/tfplan
+        artifact: tfplan-${{ parameters.targetEnvironment }}
+        publishLocation: pipeline
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 2 – Terraform Apply (manual trigger only, main branch, with approval)
+# ══════════════════════════════════════════════════════════════════════════════
+- stage: TerraformApply
+  displayName: "Terraform apply (${{ parameters.targetEnvironment }})  [GATED]"
+  dependsOn: TerraformPlan
+  condition: |
+    and(
+      succeeded(),
+      eq('${{ parameters.action }}', 'apply'),
+      eq(variables['Build.SourceBranch'], 'refs/heads/main')
+    )
+  jobs:
+
+  - deployment: Apply
+    displayName: "terraform apply"
+    environment: "infra-${{ parameters.targetEnvironment }}"   # Configure approval here
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - download: current
+            artifact: tfplan-${{ parameters.targetEnvironment }}
+
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(TF_VERSION)
+
+          - task: TerraformTaskV4@4
+            displayName: "terraform init (apply stage)"
+            inputs:
+              provider: azurerm
+              command: init
+              workingDirectory: $(TF_WORKING_DIR)
+              backendServiceArm: $(AZURE_SERVICE_CONNECTION)
+              backendAzureRmResourceGroupName:  rg-tfstate
+              backendAzureRmStorageAccountName: satfstate${{ parameters.targetEnvironment }}001
+              backendAzureRmContainerName:      tfstate
+              backendAzureRmKey:                "${{ parameters.targetEnvironment }}/terraform.tfstate"
+            env:
+              ARM_CLIENT_ID:       $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET:   $(ARM_CLIENT_SECRET)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+              ARM_TENANT_ID:       $(ARM_TENANT_ID)
+
+          - task: TerraformTaskV4@4
+            displayName: "terraform apply"
+            inputs:
+              provider: azurerm
+              command: apply
+              workingDirectory: $(TF_WORKING_DIR)
+              commandOptions: "$(Pipeline.Workspace)/tfplan-${{ parameters.targetEnvironment }}/tfplan"
+              environmentServiceNameAzureRM: $(AZURE_SERVICE_CONNECTION)
+            env:
+              ARM_CLIENT_ID:       $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET:   $(ARM_CLIENT_SECRET)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+              ARM_TENANT_ID:       $(ARM_TENANT_ID)

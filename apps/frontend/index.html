@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Azure AKS Demo Dashboard</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --blue:   #0078d4;
+      --dark:   #1a1a2e;
+      --card:   #16213e;
+      --accent: #0f3460;
+      --text:   #e0e0e0;
+      --muted:  #888;
+      --green:  #00c853;
+      --red:    #ff5252;
+      --yellow: #ffd740;
+    }
+    body { background: var(--dark); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; min-height: 100vh; }
+
+    /* ── Header ── */
+    header {
+      background: linear-gradient(135deg, var(--blue) 0%, var(--accent) 100%);
+      padding: 1rem 2rem;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    header h1 { font-size: 1.4rem; font-weight: 600; }
+    header h1 span { opacity: 0.7; font-weight: 400; font-size: 0.9rem; margin-left: 0.75rem; }
+    .env-badge {
+      background: rgba(255,255,255,0.15); border-radius: 20px;
+      padding: 0.25rem 0.9rem; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.05em;
+    }
+
+    /* ── Layout ── */
+    main { max-width: 1200px; margin: 0 auto; padding: 2rem 1.5rem; }
+
+    /* ── Status cards ── */
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+    .stat-card {
+      background: var(--card); border-radius: 10px; padding: 1.2rem 1.4rem;
+      border-left: 4px solid var(--blue); position: relative; overflow: hidden;
+    }
+    .stat-card .label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+    .stat-card .value { font-size: 2rem; font-weight: 700; margin-top: 0.3rem; }
+    .stat-card.green { border-left-color: var(--green); }
+    .stat-card.red   { border-left-color: var(--red); }
+    .stat-card.yellow{ border-left-color: var(--yellow); }
+    .pulse {
+      width: 10px; height: 10px; border-radius: 50%; background: var(--green);
+      position: absolute; top: 1rem; right: 1rem;
+      box-shadow: 0 0 0 0 rgba(0,200,83,0.4);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%   { box-shadow: 0 0 0 0 rgba(0,200,83,0.4); }
+      70%  { box-shadow: 0 0 0 10px rgba(0,200,83,0); }
+      100% { box-shadow: 0 0 0 0 rgba(0,200,83,0); }
+    }
+
+    /* ── Panel ── */
+    .panel { background: var(--card); border-radius: 10px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .panel-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 1.2rem; padding-bottom: 0.75rem;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .panel-header h2 { font-size: 1rem; font-weight: 600; }
+
+    /* ── Form ── */
+    .form-row { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    input, select {
+      background: var(--accent); border: 1px solid rgba(255,255,255,0.15);
+      color: var(--text); border-radius: 6px; padding: 0.55rem 0.9rem;
+      font-size: 0.9rem; outline: none; flex: 1; min-width: 140px;
+    }
+    input:focus, select:focus { border-color: var(--blue); }
+    button {
+      background: var(--blue); color: #fff; border: none; border-radius: 6px;
+      padding: 0.55rem 1.2rem; font-size: 0.9rem; cursor: pointer; font-weight: 600;
+      transition: background 0.2s; white-space: nowrap;
+    }
+    button:hover { background: #005a9e; }
+    button.danger { background: var(--red); }
+    button.danger:hover { background: #c62828; }
+    button.sm { padding: 0.3rem 0.7rem; font-size: 0.8rem; }
+
+    /* ── Table ── */
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th {
+      text-align: left; padding: 0.6rem 1rem;
+      color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.07em;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    td { padding: 0.75rem 1rem; border-bottom: 1px solid rgba(255,255,255,0.05); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255,255,255,0.03); }
+    .badge {
+      display: inline-block; padding: 0.2rem 0.65rem; border-radius: 20px;
+      font-size: 0.75rem; font-weight: 600;
+    }
+    .badge.active   { background: rgba(0,200,83,0.15);  color: var(--green); }
+    .badge.inactive { background: rgba(255,82,82,0.15); color: var(--red); }
+
+    /* ── Toast ── */
+    #toast {
+      position: fixed; bottom: 1.5rem; right: 1.5rem;
+      background: #333; color: #fff; padding: 0.8rem 1.4rem; border-radius: 8px;
+      font-size: 0.9rem; opacity: 0; transition: opacity 0.3s; pointer-events: none;
+      z-index: 999;
+    }
+    #toast.show { opacity: 1; }
+    #toast.success { border-left: 4px solid var(--green); }
+    #toast.error   { border-left: 4px solid var(--red); }
+
+    /* ── Loader ── */
+    .loader { text-align: center; padding: 2rem; color: var(--muted); }
+    .empty  { text-align: center; padding: 2rem; color: var(--muted); font-style: italic; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Azure AKS Demo <span>– Item Management Dashboard</span></h1>
+  <div class="env-badge" id="envBadge">loading…</div>
+</header>
+
+<main>
+  <!-- Stats row -->
+  <div class="stats-grid">
+    <div class="stat-card green">
+      <div class="pulse"></div>
+      <div class="label">API Status</div>
+      <div class="value" id="apiStatus">…</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Total Items</div>
+      <div class="value" id="totalItems">…</div>
+    </div>
+    <div class="stat-card green">
+      <div class="label">Active</div>
+      <div class="value" id="activeCount">…</div>
+    </div>
+    <div class="stat-card red">
+      <div class="label">Inactive</div>
+      <div class="value" id="inactiveCount">…</div>
+    </div>
+    <div class="stat-card yellow">
+      <div class="label">API Uptime</div>
+      <div class="value" id="uptime">…</div>
+    </div>
+  </div>
+
+  <!-- Create item -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>Create Item</h2>
+    </div>
+    <div class="form-row">
+      <input id="newName"        type="text"   placeholder="Name *" />
+      <input id="newDescription" type="text"   placeholder="Description (optional)" />
+      <select id="newStatus">
+        <option value="active">Active</option>
+        <option value="inactive">Inactive</option>
+      </select>
+      <button onclick="createItem()">+ Add Item</button>
+    </div>
+  </div>
+
+  <!-- Items table -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>Items</h2>
+      <div style="display:flex;gap:0.5rem;align-items:center;">
+        <select id="filterStatus" onchange="loadItems()" style="flex:unset;width:auto;">
+          <option value="">All</option>
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </select>
+        <button class="sm" onclick="loadItems()">Refresh</button>
+      </div>
+    </div>
+    <div id="tableWrap"><div class="loader">Loading items…</div></div>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+  // ── Config ─────────────────────────────────────────────────────────────────
+  // In-cluster: nginx proxies /api/ → backend-service:8000
+  // Local dev:  set API_BASE to http://localhost:8000
+  const API_BASE = window.ENV_API_BASE || '';
+
+  // ── Toast ───────────────────────────────────────────────────────────────────
+  function toast(msg, type = 'success') {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = `show ${type}`;
+    setTimeout(() => el.className = '', 2800);
+  }
+
+  // ── Health & stats ──────────────────────────────────────────────────────────
+  async function loadHealth() {
+    try {
+      const [h, r] = await Promise.all([
+        fetch(`${API_BASE}/health`).then(r => r.json()),
+        fetch(`${API_BASE}/ready`).then(r => r.json()),
+      ]);
+      document.getElementById('apiStatus').textContent  = h.status === 'ok' ? 'Healthy' : 'Degraded';
+      document.getElementById('envBadge').textContent   = (h.environment || 'unknown').toUpperCase();
+      const up = r.uptime_seconds;
+      document.getElementById('uptime').textContent     = up < 60 ? `${up}s` : up < 3600 ? `${Math.floor(up/60)}m` : `${Math.floor(up/3600)}h`;
+    } catch {
+      document.getElementById('apiStatus').textContent = 'Offline';
+    }
+  }
+
+  // ── Load items ──────────────────────────────────────────────────────────────
+  async function loadItems() {
+    const status = document.getElementById('filterStatus').value;
+    const url    = status ? `${API_BASE}/api/items?status=${status}` : `${API_BASE}/api/items`;
+    const wrap   = document.getElementById('tableWrap');
+    wrap.innerHTML = '<div class="loader">Loading…</div>';
+    try {
+      const items = await fetch(url).then(r => r.json());
+
+      // Update stats
+      const allItems   = await fetch(`${API_BASE}/api/items`).then(r => r.json());
+      const active     = allItems.filter(i => i.status === 'active').length;
+      const inactive   = allItems.filter(i => i.status === 'inactive').length;
+      document.getElementById('totalItems').textContent  = allItems.length;
+      document.getElementById('activeCount').textContent = active;
+      document.getElementById('inactiveCount').textContent = inactive;
+
+      if (!items.length) {
+        wrap.innerHTML = '<div class="empty">No items found.</div>';
+        return;
+      }
+
+      wrap.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th><th>Name</th><th>Description</th><th>Status</th><th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map(item => `
+              <tr id="row-${item.id}">
+                <td>#${item.id}</td>
+                <td>${escHtml(item.name)}</td>
+                <td>${escHtml(item.description || '—')}</td>
+                <td><span class="badge ${item.status}">${item.status}</span></td>
+                <td style="display:flex;gap:0.4rem;">
+                  <button class="sm" onclick="toggleStatus(${item.id},'${item.status}')">
+                    ${item.status === 'active' ? 'Deactivate' : 'Activate'}
+                  </button>
+                  <button class="sm danger" onclick="deleteItem(${item.id})">Delete</button>
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`;
+    } catch (e) {
+      wrap.innerHTML = '<div class="empty">Failed to load items. Is the backend reachable?</div>';
+    }
+  }
+
+  // ── Create ──────────────────────────────────────────────────────────────────
+  async function createItem() {
+    const name   = document.getElementById('newName').value.trim();
+    const desc   = document.getElementById('newDescription').value.trim();
+    const status = document.getElementById('newStatus').value;
+    if (!name) { toast('Name is required', 'error'); return; }
+    const res = await fetch(`${API_BASE}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, description: desc || null, status }),
+    });
+    if (res.ok) {
+      document.getElementById('newName').value        = '';
+      document.getElementById('newDescription').value = '';
+      toast(`Item "${name}" created`);
+      loadItems();
+    } else {
+      toast('Failed to create item', 'error');
+    }
+  }
+
+  // ── Toggle status ───────────────────────────────────────────────────────────
+  async function toggleStatus(id, current) {
+    const newStatus = current === 'active' ? 'inactive' : 'active';
+    const res = await fetch(`${API_BASE}/api/items/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: newStatus }),
+    });
+    if (res.ok) { toast(`Item ${id} set to ${newStatus}`); loadItems(); }
+    else         { toast('Update failed', 'error'); }
+  }
+
+  // ── Delete ──────────────────────────────────────────────────────────────────
+  async function deleteItem(id) {
+    if (!confirm(`Delete item #${id}?`)) return;
+    const res = await fetch(`${API_BASE}/api/items/${id}`, { method: 'DELETE' });
+    if (res.ok) { toast(`Item ${id} deleted`); loadItems(); }
+    else         { toast('Delete failed', 'error'); }
+  }
+
+  // ── Utility ─────────────────────────────────────────────────────────────────
+  function escHtml(str) {
+    return String(str).replace(/[&<>"']/g, m =>
+      ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+  }
+
+  // ── Init ────────────────────────────────────────────────────────────────────
+  loadHealth();
+  loadItems();
+  setInterval(loadHealth, 30000);   // refresh health every 30 s
+</script>
+</body>
+</html>
